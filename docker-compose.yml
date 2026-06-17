@@ -1,0 +1,40 @@
+volumes:
+  krb5kdc-data-alpine:
+  krb5kdc-data-debian:
+
+services:
+  kdc-alpine:
+    build:
+      context: .
+      dockerfile: Dockerfile.alpine
+      args:
+        ALPINE_VERSION: ${ALPINE_VERSION:-3.22}
+    restart: unless-stopped
+    ports:
+      - "88:88"
+      - "464:464"
+      - "749:749"
+    environment:
+      KRB5_REALM: EXAMPLE.COM
+      KRB5_KDC: localhost
+    volumes:
+      - krb5kdc-data-alpine:/var/lib/krb5kdc
+
+  kdc-debian:
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+      args:
+        DEBIAN_VERSION: ${DEBIAN_VERSION:-trixie}
+    restart: unless-stopped
+    ports:
+      - "88:88"
+      - "464:464"
+      - "749:749"
+    environment:
+      KRB5_REALM: EXAMPLE.COM
+      KRB5_KDC: localhost
+    volumes:
+      - krb5kdc-data-debian:/var/lib/krb5kdc
+    profiles:
+      - debian
