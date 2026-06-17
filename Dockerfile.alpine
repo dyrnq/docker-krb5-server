@@ -1,0 +1,36 @@
+ARG ALPINE_VERSION=3.22
+ARG S6_OVERLAY_VERSION=3.2.0.2
+
+FROM alpine:${ALPINE_VERSION}
+
+RUN apk add --no-cache \
+    krb5-server \
+    krb5 \
+    bash \
+    curl \
+    net-tools
+
+ARG S6_OVERLAY_VERSION
+RUN set -ex; \
+    ARCH="$(uname -m)"; \
+    case "${ARCH}" in \
+        aarch64|arm64) s6arch="aarch64" ;; \
+        amd64|x86_64)  s6arch="x86_64" ;; \
+        *) echo "Unsupported arch: ${ARCH}"; exit 1 ;; \
+    esac; \
+    curl --retry 3 -f#SL \
+        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${s6arch}.tar.xz" \
+        | tar -Jxp -C /; \
+    curl --retry 3 -f#SL \
+        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz" \
+        | tar -Jxp -C /; \
+    curl --retry 3 -f#SL \
+        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-symlinks-noarch.tar.xz" \
+        | tar -Jxp -C /
+
+COPY rootfs /
+
+VOLUME /var/lib/krb5kdc
+EXPOSE 88 464 749
+
+ENTRYPOINT ["/docker-entrypoint.sh"]
