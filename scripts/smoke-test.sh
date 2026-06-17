@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Smoke test: start krb5 container, verify services + end-to-end auth.
+# Smoke test: client-server Kerberos auth with separate containers.
+# Container A = KDC server  (krb5kdc + kadmind)
+# Container B = pure client (kinit only)
 set -euo pipefail
 
 IMAGE="${1:-}"
@@ -8,57 +10,108 @@ if [ -z "$IMAGE" ]; then
     exit 1
 fi
 
-CONTAINER="krb5-smoke-$$"
-cleanup() { docker rm -f "$CONTAINER" 2>/dev/null || true; }
+NET="krb5-smoke-net-$$"
+SERVER="krb5-smoke-server-$$"
+CLIENT="krb5-smoke-client-$$"
+REALM="SMOKE.TEST"
+HOST="smoke.test"
+ADMIN_PRINC="admin/admin@${REALM}"
+SVC_PRINC="HTTP/${HOST}@${REALM}"
+KEYTAB="/tmp/svc.keytab"
+
+cleanup() {
+    docker rm -f "$SERVER" "$CLIENT" 2>/dev/null || true
+    docker network rm "$NET" 2>/dev/null || true
+}
 trap cleanup EXIT
 
-echo "=== Starting container: $IMAGE ==="
-docker run -d --name "$CONTAINER" \
-    -e KRB5_REALM=SMOKE.TEST \
-    -e KRB5_KDC=localhost \
-    --hostname smoke.test \
+echo "=== Creating docker network ==="
+docker network create "$NET"
+
+# ===================================================================
+# Server: start KDC
+# ===================================================================
+echo "=== Starting KDC server ==="
+docker run -d --name "$SERVER" \
+    --network "$NET" \
+    --hostname "$HOST" \
+    -e KRB5_REALM="$REALM" \
+    -e KRB5_KDC="$HOST" \
     "$IMAGE"
 
-# --- Wait for KDC ---
 echo "=== Waiting for KDC (port 88) ==="
 for i in $(seq 1 30); do
-    if docker exec "$CONTAINER" netstat -tlnp 2>/dev/null | grep -q ':88 '; then
+    if docker exec "$SERVER" netstat -tlnp 2>/dev/null | grep -q ':88 '; then
         echo "=== KDC is ready ==="
         break
     fi
     sleep 2
 done
 
-# --- Service health ---
 echo "=== Port checks ==="
-docker exec "$CONTAINER" netstat -tlnp 2>/dev/null | grep -E ':88 |:749 |:464 '
+docker exec "$SERVER" netstat -tlnp 2>/dev/null | grep -E ':88 |:749 |:464 '
 
 echo "=== kadmin.local listprincs ==="
-docker exec "$CONTAINER" kadmin.local -q "listprincs" 2>&1
+docker exec "$SERVER" kadmin.local -q "listprincs" 2>&1
 
-# --- Create a test service principal + keytab ---
-SVC="HTTP/smoke.test"
-echo "=== Creating service principal: $SVC ==="
-docker exec "$CONTAINER" kadmin.local -q "addprinc -randkey $SVC@SMOKE.TEST" 2>&1
-docker exec "$CONTAINER" kadmin.local -q "ktadd -k /tmp/svc.keytab $SVC@SMOKE.TEST" 2>&1
+# Extract admin password from server logs
+ADMIN_PASS=$(docker logs "$SERVER" 2>&1 | grep 'KRB5_PASS not set; generated:' | tail -1 | sed 's/.*generated: //')
 
-# --- Server-side auth: kinit with keytab ---
-echo "=== kinit with keytab (server-side) ==="
-docker exec "$CONTAINER" kinit -kt /tmp/svc.keytab "$SVC@SMOKE.TEST" 2>&1
+# Create service principal + keytab on server
+echo "=== Creating service principal: $SVC_PRINC ==="
+docker exec "$SERVER" kadmin.local -q "addprinc -randkey $SVC_PRINC" 2>&1
+docker exec "$SERVER" kadmin.local -q "ktadd -k $KEYTAB $SVC_PRINC" 2>&1
 
-echo "=== klist (verify ticket) ==="
-docker exec "$CONTAINER" klist 2>&1
+# ===================================================================
+# Client: separate container, no KDC services
+# ===================================================================
+echo "=== Starting Kerberos client ==="
+docker run -d --name "$CLIENT" \
+    --network "$NET" \
+    --hostname "client.test" \
+    --entrypoint /bin/bash \
+    "$IMAGE" \
+    -c 'sleep 300'
 
-# --- Client-side auth: kinit admin/admin with password ---
-echo "=== kinit admin/admin with password (client-side) ==="
-ADMIN_PASS=$(docker exec "$CONTAINER" kadmin.local -q "getprinc admin/admin@SMOKE.TEST" 2>&1 | head -1 || true)
-docker exec "$CONTAINER" bash -c 'printf "%s\n" "$1" | kinit admin/admin@SMOKE.TEST' _ "$(docker logs "$CONTAINER" 2>&1 | grep 'KRB5_PASS not set; generated:' | tail -1 | sed 's/.*generated: //')" 2>&1
+# Copy keytab from server to client (via docker cp)
+docker cp "${SERVER}:${KEYTAB}" /tmp/client-keytab-$$.keytab
+docker cp /tmp/client-keytab-$$.keytab "${CLIENT}:${KEYTAB}"
+rm -f /tmp/client-keytab-$$.keytab
 
-echo "=== klist (verify admin ticket) ==="
-docker exec "$CONTAINER" klist 2>&1
+# Write krb5.conf on client pointing to server
+echo "=== Configuring client krb5.conf ==="
+docker exec "$CLIENT" bash -c '
+cat > /etc/krb5.conf << EOF
+[libdefaults]
+    default_realm = SMOKE.TEST
+    udp_preference_limit = 1
+[realms]
+    SMOKE.TEST = {
+        kdc = smoke.test:88
+        admin_server = smoke.test:749
+    }
+EOF
+'
 
-# --- Cleanup keytab ---
-docker exec "$CONTAINER" rm -f /tmp/svc.keytab
-docker exec "$CONTAINER" kdestroy -A 2>/dev/null || true
+# --- Client test 1: kinit with password (admin/admin) ---
+echo "=== [Client] kinit admin/admin with password ==="
+docker exec "$CLIENT" bash -c "
+printf '%s\n' '${ADMIN_PASS}' | kinit ${ADMIN_PRINC}
+" 2>&1
 
+echo "=== [Client] klist ==="
+docker exec "$CLIENT" klist 2>&1
+
+docker exec "$CLIENT" kdestroy -A 2>/dev/null || true
+
+# --- Client test 2: kinit with keytab (service principal) ---
+echo "=== [Client] kinit with keytab ($SVC_PRINC) ==="
+docker exec "$CLIENT" kinit -kt "$KEYTAB" "$SVC_PRINC" 2>&1
+
+echo "=== [Client] klist ==="
+docker exec "$CLIENT" klist 2>&1
+
+docker exec "$CLIENT" kdestroy -A 2>/dev/null || true
+
+# --- Cleanup ---
 echo "=== SMOKE TEST PASSED ==="
