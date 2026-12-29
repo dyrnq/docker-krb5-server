@@ -11,22 +11,57 @@ RUN apk add --no-cache \
     net-tools
 
 ARG S6_OVERLAY_VERSION
-RUN set -ex; \
+# Install s6-overlay. The release publishes one tarball per arch plus
+# two arch-independent ones, each shipped next to a per-asset .sha256
+# file in standard sha256sum format. There is no aggregate SHA256SUMS
+# file (verified: 404 on sha256sums.txt / SHA256SUMS / sha256sum.txt),
+# so we pull each .sha256 individually — it comes from the same
+# GitHub release (HTTPS-attested by GitHub), so a mirror compromise or
+# in-flight tampering that swaps a tarball also has to forge its
+# matching .sha256.
+#
+# We compare the two hashes as strings instead of running
+# `sha256sum -c`: this image is Alpine, whose sha256sum is busybox's
+# and rejects GNU's `--strict` ("sha256sum: unrecognized option:
+# strict"). The explicit compare behaves identically on busybox and
+# GNU, and additionally fails closed on a malformed .sha256 file, which
+# `sha256sum -c` would skip with only a warning.
+#
+# `--retry-all-errors` matters: curl's default `--retry` only retries
+# transient HTTP statuses (408/429/5xx), not transport errors — a
+# truncated TLS stream (curl exit 56, CURLE_RECV_ERROR) fails the
+# build outright. The GitHub release CDN resets connections often
+# enough to hit this regularly.
+#
+# The tarballs are downloaded to a file first rather than piped into
+# tar: in a pipeline the exit status is tar's, so a failed download
+# surfaces as a misleading "tar: unexpected EOF" instead of the
+# network error that actually happened.
+RUN set -eux; \
     ARCH="$(uname -m)"; \
     case "${ARCH}" in \
         aarch64|arm64) s6arch="aarch64" ;; \
         amd64|x86_64)  s6arch="x86_64" ;; \
         *) echo "Unsupported arch: ${ARCH}"; exit 1 ;; \
     esac; \
-    curl --retry 3 -f#SL \
-        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${s6arch}.tar.xz" \
-        | tar -Jxp -C /; \
-    curl --retry 3 -f#SL \
-        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz" \
-        | tar -Jxp -C /; \
-    curl --retry 3 -f#SL \
-        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-symlinks-noarch.tar.xz" \
-        | tar -Jxp -C /
+    S6_BASE="https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}"; \
+    cd /tmp; \
+    for s6asset in "s6-overlay-${s6arch}" s6-overlay-noarch s6-overlay-symlinks-noarch; do \
+        curl --retry 3 --retry-all-errors -f#SL "${S6_BASE}/${s6asset}.tar.xz" -o "${s6asset}.tar.xz"; \
+        curl --retry 3 --retry-all-errors -f#SL "${S6_BASE}/${s6asset}.tar.xz.sha256" -o "${s6asset}.tar.xz.sha256"; \
+        expected="$(cut -d' ' -f1 "${s6asset}.tar.xz.sha256")"; \
+        actual="$(sha256sum "${s6asset}.tar.xz" | cut -d' ' -f1)"; \
+        if [ "${expected}" != "${actual}" ] ; then \
+            echo "s6-overlay: sha256 mismatch for ${s6asset}.tar.xz" >&2; \
+            echo "  expected: ${expected}" >&2; \
+            echo "  actual:   ${actual}" >&2; \
+            exit 1; \
+        fi; \
+    done; \
+    for s6asset in "s6-overlay-${s6arch}" s6-overlay-noarch s6-overlay-symlinks-noarch; do \
+        tar -Jxp -f "${s6asset}.tar.xz" -C /; \
+    done; \
+    rm -f s6-overlay-*.tar.xz s6-overlay-*.tar.xz.sha256
 
 COPY rootfs /
 
