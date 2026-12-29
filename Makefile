@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 
-ALPINE_VERSION ?= 3.22
+ALPINE_VERSION ?= 3.25
 DEBIAN_VERSION ?= trixie
 export ALPINE_VERSION DEBIAN_VERSION
 

@@ -9,7 +9,7 @@ Two base images available.
 |---|---|---|
 | `dyrnq/krb5-server:latest` | `debian:trixie-slim` | `Dockerfile.debian` |
 | `dyrnq/krb5-server:latest-debian` | `debian:trixie-slim` | `Dockerfile.debian` |
-| `dyrnq/krb5-server:latest-alpine` | `alpine:3.22` | `Dockerfile.alpine` |
+| `dyrnq/krb5-server:latest-alpine` | `alpine:3.25` | `Dockerfile.alpine` |
 
 > `:latest` and `:latest-debian` are the same image.
 

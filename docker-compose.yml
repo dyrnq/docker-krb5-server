@@ -8,7 +8,7 @@ services:
       context: .
       dockerfile: Dockerfile.alpine
       args:
-        ALPINE_VERSION: ${ALPINE_VERSION:-3.22}
+        ALPINE_VERSION: ${ALPINE_VERSION:-3.25}
     restart: unless-stopped
     ports:
       - "88:88"
